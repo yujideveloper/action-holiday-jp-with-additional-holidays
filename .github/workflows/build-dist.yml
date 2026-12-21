@@ -1,0 +1,109 @@
+---
+name: Build dist for Dependabot
+
+# Dependabot の PR で dist/ を再ビルドして push する。
+# Actions の画面の「Use workflow from」で dependabot/* のブランチを選んで手動で実行する。
+# 依存のコードを実行するビルドは読み取り権限だけのジョブで行い、
+# push は依存のコードを実行しない別のジョブで行う。
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Check branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          case "$REF" in
+            refs/heads/dependabot/*) ;;
+            *)
+              echo "::error::dependabot/* のブランチを選んで実行する（選ばれたのは ${REF}）"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Check diff
+        id: diff
+        run: |
+          if [ -n "$(git status --porcelain -- dist/ THIRD-PARTY)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist/ と THIRD-PARTY に差分が無いため push しない"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload build output
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-output
+          path: |
+            dist/
+            THIRD-PARTY
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # git push で使うため認証情報を残す。このジョブでは artifact を作らない
+        with:  # zizmor: ignore[artipacked]
+          ref: ${{ github.sha }}
+
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/build-output
+
+      - name: Commit and push
+        env:
+          BRANCH: ${{ github.ref_name }}
+          BUILD_OUTPUT: ${{ runner.temp }}/build-output
+        run: |
+          # ビルドの成果物のうち dist/ と THIRD-PARTY だけを取り込む
+          rm -rf dist THIRD-PARTY
+          cp -R "${BUILD_OUTPUT}/dist" dist
+          cp "${BUILD_OUTPUT}/THIRD-PARTY" THIRD-PARTY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A -- dist THIRD-PARTY
+          git commit -m 'build: npm run build'
+          # ビルドの後にブランチが更新されていれば non-fast-forward で失敗する
+          git push origin "HEAD:refs/heads/${BRANCH}"
