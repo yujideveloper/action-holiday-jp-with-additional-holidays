@@ -2,7 +2,8 @@
 name: Build dist for Dependabot
 
 # Dependabot の PR で dist/ を再ビルドして push する。
-# Actions の画面の「Use workflow from」で dependabot/* のブランチを選んで手動で実行する。
+# Actions の画面の「Use workflow from」で dependabot/npm_and_yarn/* のブランチを選んで手動で実行する。
+# GitHub Actions の更新のブランチは対象外にする。更新後の action を書き込み権限のジョブで動かさないため
 # 依存のコードを実行するビルドは読み取り権限だけのジョブで行い、
 # push は依存のコードを実行しない別のジョブで行う。
 
@@ -28,9 +29,9 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           case "$REF" in
-            refs/heads/dependabot/*) ;;
+            refs/heads/dependabot/npm_and_yarn/*) ;;
             *)
-              echo "::error::dependabot/* のブランチを選んで実行する（選ばれたのは ${REF}）"
+              echo "::error::dependabot/npm_and_yarn/* のブランチを選んで実行する（選ばれたのは ${REF}）"
               exit 1
               ;;
           esac
@@ -105,5 +106,5 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A -- dist THIRD-PARTY
           git commit -m 'build: npm run build'
-          # ビルドの後にブランチが更新されていれば non-fast-forward で失敗する
-          git push origin "HEAD:refs/heads/${BRANCH}"
+          # ビルドの後にブランチが更新・削除されていれば失敗させる
+          git push --force-with-lease="refs/heads/${BRANCH}:${GITHUB_SHA}" origin "HEAD:refs/heads/${BRANCH}"
